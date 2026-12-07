@@ -135,8 +135,10 @@ describe('image loading lifecycle', () => {
     )
 
     expect(images).toHaveLength(2)
+
     images[1].succeed()
     await vi.advanceTimersByTimeAsync(0)
+
     expect(images.map(image => image.src)).toStrictEqual([
       'slow.jpg',
       'fast.jpg',
@@ -145,7 +147,9 @@ describe('image loading lifecycle', () => {
 
     images[2].fail()
     await vi.advanceTimersByTimeAsync(0)
+
     expect(images).toHaveLength(4)
+
     images[3].succeed()
     images[0].succeed()
     const result = await loading
@@ -183,6 +187,7 @@ describe('image loading lifecycle', () => {
       imageCount: images.length,
       idleCount: requestIdleCallback.mock.calls.length,
     }).toStrictEqual({ imageCount: 0, idleCount: 2 })
+
     callbacks[0](deadline)
     callbacks[1](deadline)
     images[1].succeed()
@@ -192,6 +197,7 @@ describe('image loading lifecycle', () => {
       imageCount: images.length,
       idleCount: requestIdleCallback.mock.calls.length,
     }).toStrictEqual({ imageCount: 2, idleCount: 3 })
+
     controller.abort()
     const result = await loading
     callbacks[2](deadline)
@@ -231,13 +237,17 @@ describe('image loading lifecycle', () => {
         }).then(onSettled)
 
         expect(() => images[0].onload?.()).toThrow(callbackError)
+
         await vi.advanceTimersByTimeAsync(0)
+
         expect(() => images[1].onload?.()).toThrow(callbackError)
+
         await vi.advanceTimersByTimeAsync(100)
 
         expect(onComplete).toHaveBeenCalledExactlyOnceWith(images)
         expect(onSettled).toHaveBeenCalledOnce()
         expect(vi.getTimerCount()).toBe(0)
+
         await loading
       },
     )
@@ -258,6 +268,7 @@ describe('image loading lifecycle', () => {
         }).then(onSettled)
 
         expect(() => images[0].onerror?.()).toThrow(callbackError)
+
         await vi.advanceTimersByTimeAsync(0)
         images[1].onload?.()
         await vi.advanceTimersByTimeAsync(100)
@@ -265,6 +276,7 @@ describe('image loading lifecycle', () => {
         expect(onComplete).toHaveBeenCalledExactlyOnceWith([images[1]])
         expect(onSettled).toHaveBeenCalledOnce()
         expect(vi.getTimerCount()).toBe(0)
+
         await loading
       },
     )
@@ -280,12 +292,14 @@ describe('image loading lifecycle', () => {
       }).then(onSettled)
 
       expect(() => vi.advanceTimersByTime(100)).toThrow(callbackError)
+
       await vi.advanceTimersByTimeAsync(0)
 
       expect(onSettled).toHaveBeenCalledOnce()
       expect(images[0].onload).toBeNull()
       expect(images[0].onerror).toBeNull()
       expect(vi.getTimerCount()).toBe(0)
+
       await loading
     })
   })
@@ -330,7 +344,9 @@ describe('image loading lifecycle', () => {
           timeRemaining: () => 50,
         })
         await vi.advanceTimersByTimeAsync(0)
+
         expect(onError).toHaveBeenCalledTimes(3)
+
         await loading
       })
 
@@ -355,6 +371,7 @@ describe('image loading lifecycle', () => {
         })
         images[0].onload?.()
         await vi.advanceTimersByTimeAsync(0)
+
         expect(requestIdleCallback).toHaveBeenCalledTimes(2)
 
         controller.abort()
@@ -372,6 +389,7 @@ describe('image loading lifecycle', () => {
           ],
           loaded: images,
         })
+
         await loading
       })
     },

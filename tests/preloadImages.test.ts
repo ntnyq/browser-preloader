@@ -54,6 +54,7 @@ describe(preloadImages, () => {
 
   it('single image', async () => {
     const loaded = await preloadImages('valid.jpg')
+
     expect(loaded).toHaveLength(1)
     expect(loaded[0].src).toContain('valid.jpg')
   })
@@ -64,6 +65,7 @@ describe(preloadImages, () => {
       'valid2,jpg',
       'valid3.jpg',
     ])
+
     expect(loaded).toHaveLength(3)
   })
 
@@ -195,6 +197,7 @@ describe(preloadImages, () => {
     }
 
     const loaded = await loading
+
     expect(counts).toStrictEqual([
       { started: 2, completed: 0 },
       { started: 2, completed: 0 },
@@ -230,6 +233,7 @@ describe(preloadImages, () => {
       'error.jpg',
       'valid2.jpg',
     ])
+
     expect(images).toHaveLength(2)
     expect(images[0].src).toContain('valid1.jpg')
     expect(images[1].src).toContain('valid2.jpg')
@@ -269,6 +273,7 @@ describe(preloadImages, () => {
     })
 
     expect(loaded).toHaveLength(2)
+
     global.requestIdleCallback = originalRIC
   })
 
