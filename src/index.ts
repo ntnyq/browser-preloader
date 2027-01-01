@@ -1,2 +1,2 @@
 export * from './preloadImages'
-export * from './types'
+export type * from './types'

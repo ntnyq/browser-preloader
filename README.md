@@ -119,6 +119,7 @@ Options for preloading images, see `PreloadImagesOptions` in [Interfaces](#inter
 
 ### Behavior Notes
 
+- Both functions copy the URL list at call time. Later changes to the input array leave the current batch and its progress total unchanged.
 - Failed, timed out, or aborted images are omitted from `preloadImages` results.
 - Use `preloadImagesSettled` when you need `{ loaded, failed }`.
 - `maxConcurrent` only affects `strategy: 'parallel'`; sequential loading always processes one image at a time.

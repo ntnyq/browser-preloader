@@ -8,8 +8,175 @@ import type {
 
 function createAbortError(url: string): Error {
   const error = new Error(`Image load aborted: ${url}`)
+
   error.name = 'AbortError'
+
   return error
+}
+
+function createImage(options: PreloadImagesOptions) {
+  const {
+    crossOrigin = false,
+    crossOriginAttribute = 'anonymous',
+    decoding,
+    fetchPriority,
+    referrerPolicy,
+  } = options
+  const image = new Image()
+
+  if (crossOrigin) {
+    image.crossOrigin = crossOriginAttribute
+  }
+
+  if (decoding !== undefined) {
+    image.decoding = decoding
+  }
+
+  if (fetchPriority !== undefined) {
+    image.fetchPriority = fetchPriority
+  }
+
+  if (referrerPolicy !== undefined) {
+    image.referrerPolicy = referrerPolicy
+  }
+
+  return image
+}
+
+function loadImage(
+  url: string,
+  options: PreloadImagesOptions,
+  updateProgress: () => void,
+) {
+  const { signal, onError, timeout = 0 } = options
+
+  return new Promise<HTMLImageElement>((resolve, reject) => {
+    if (signal?.aborted === true) {
+      const error = createAbortError(url)
+
+      reject(error)
+      onError?.(error, url)
+
+      return
+    }
+
+    const image = createImage(options)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let isSettled = false
+
+    function cleanup() {
+      isSettled = true
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abortImage)
+      image.removeEventListener('load', handleLoad)
+      image.removeEventListener('error', handleError)
+    }
+
+    function rejectImage(error: Error) {
+      if (isSettled) {
+        return
+      }
+
+      cleanup()
+      // Stop the request before freeing its slot.
+      image.src = ''
+      reject(error)
+      onError?.(error, url)
+    }
+
+    function abortImage() {
+      rejectImage(createAbortError(url))
+    }
+
+    function handleError() {
+      rejectImage(new Error(`Failed to load image: ${url}`))
+    }
+
+    function handleLoad() {
+      if (isSettled) {
+        return
+      }
+
+      cleanup()
+      // Settle before invoking callbacks that may throw.
+      resolve(image)
+      updateProgress()
+    }
+
+    signal?.addEventListener('abort', abortImage, { once: true })
+    image.addEventListener('load', handleLoad)
+    image.addEventListener('error', handleError)
+
+    if (Number.isFinite(timeout) && timeout > 0) {
+      timer = setTimeout(() => {
+        rejectImage(new Error(`Image load timeout after ${timeout}ms: ${url}`))
+      }, timeout)
+    }
+
+    image.src = url
+  })
+}
+
+function loadWithIdle(
+  task: () => Promise<void>,
+  options: PreloadImagesOptions,
+) {
+  const { loadOnIdle = false, signal, idleTimeout = 2000 } = options
+  const browser: Partial<Window> | undefined =
+    typeof window === 'undefined' ? undefined : window
+
+  if (
+    !loadOnIdle ||
+    signal?.aborted === true ||
+    browser?.requestIdleCallback === undefined
+  ) {
+    return task()
+  }
+
+  const requestIdle = browser.requestIdleCallback.bind(browser)
+
+  return new Promise<void>((resolve, reject) => {
+    let isStarted = false
+
+    function startTask() {
+      if (isStarted) {
+        return
+      }
+
+      isStarted = true
+
+      signal?.removeEventListener('abort', abortIdle)
+
+      task().then(resolve).catch(reject)
+    }
+
+    const abortIdle = () => {
+      browser.cancelIdleCallback?.(idleHandle)
+      // loadImage reports aborted URLs without starting their image requests.
+      startTask()
+    }
+
+    const idleHandle = requestIdle(startTask, {
+      timeout: idleTimeout,
+    })
+
+    signal?.addEventListener('abort', abortIdle, { once: true })
+  })
+}
+
+function getConcurrency({
+  strategy = 'parallel',
+  maxConcurrent = 6,
+}: PreloadImagesOptions) {
+  if (
+    strategy !== 'parallel' ||
+    !Number.isFinite(maxConcurrent) ||
+    maxConcurrent <= 0
+  ) {
+    return 1
+  }
+
+  return Math.max(1, Math.floor(maxConcurrent))
 }
 
 /**
@@ -37,211 +204,53 @@ export async function preloadImages(
   images: Arrayable<string>,
   options: PreloadImagesOptions = {},
 ): Promise<HTMLImageElement[]> {
-  const urls = toArray(images)
-  const {
-    crossOrigin = false,
-    crossOriginAttribute = 'anonymous',
-    decoding,
-    fetchPriority,
-    idleTimeout = 2000,
-    loadOnIdle = false,
-    maxConcurrent = 6,
-    onComplete,
-    onError,
-    onProgress,
-    referrerPolicy,
-    signal,
-    strategy = 'parallel',
-    timeout = 0,
-  } = options
-  const safeMaxConcurrent =
-    Number.isFinite(maxConcurrent) && maxConcurrent > 0
-      ? Math.max(1, Math.floor(maxConcurrent))
-      : 1
-  const safeTimeout = Number.isFinite(timeout) && timeout > 0 ? timeout : 0
+  const urls = [...toArray(images)]
+  const settings = { ...options }
+  const { signal, onComplete, onProgress } = settings
 
-  let loadedCount = 0
-
-  if (signal?.aborted) {
+  if (signal?.aborted === true) {
     onComplete?.([])
+
     return []
   }
 
+  const results: (HTMLImageElement | undefined)[] = []
+  let nextIndex = 0
+  let loadedCount = 0
+
   function updateProgress() {
+    loadedCount++
     onProgress?.(loadedCount, urls.length)
   }
 
-  async function loadImage(url: string): Promise<HTMLImageElement> {
-    return new Promise((resolve, reject) => {
-      if (signal?.aborted) {
-        const error = createAbortError(url)
-        onError?.(error, url)
-        reject(error)
-        return
-      }
+  async function loadNext() {
+    while (nextIndex < urls.length) {
+      const index = nextIndex++
 
-      const image = new Image()
-      let isSettled = false
-
-      if (crossOrigin) {
-        image.crossOrigin = crossOriginAttribute
-      }
-      if (decoding !== undefined) {
-        image.decoding = decoding
-      }
-      if (fetchPriority !== undefined) {
-        image.fetchPriority = fetchPriority
-      }
-      if (referrerPolicy !== undefined) {
-        image.referrerPolicy = referrerPolicy
-      }
-
-      // oxlint-disable-next-line init-declarations
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const handlers: { abortImage?: () => void } = {}
-      function clearTimer() {
-        if (timer !== undefined) {
-          clearTimeout(timer)
-        }
-      }
-
-      function cleanup() {
-        clearTimer()
-        if (handlers.abortImage !== undefined) {
-          signal?.removeEventListener('abort', handlers.abortImage)
-        }
-        image.onload = null
-        image.onerror = null
-      }
-
-      function rejectImage(error: Error) {
-        if (isSettled) {
-          return
-        }
-        isSettled = true
-        cleanup()
-        // Clearing the source stops the browser request before freeing its slot.
-        image.src = ''
-        // Settle before user callbacks so thrown exceptions cannot stall loading.
-        reject(error)
-        onError?.(error, url)
-      }
-
-      handlers.abortImage = () => {
-        rejectImage(createAbortError(url))
-      }
-      signal?.addEventListener('abort', handlers.abortImage, { once: true })
-
-      if (safeTimeout > 0) {
-        timer = setTimeout(() => {
-          const error = new Error(
-            `Image load timeout after ${safeTimeout}ms: ${url}`,
-          )
-          rejectImage(error)
-        }, safeTimeout)
-      }
-
-      image.onload = () => {
-        if (isSettled) {
-          return
-        }
-        isSettled = true
-        cleanup()
-        loadedCount++
-        resolve(image)
-        updateProgress()
-      }
-
-      image.onerror = () => {
-        const error = new Error(`Failed to load image: ${url}`)
-        rejectImage(error)
-      }
-
-      image.src = url
-    })
-  }
-
-  async function loadWithIdle<T>(task: () => Promise<T>): Promise<T> {
-    if (
-      !loadOnIdle ||
-      signal?.aborted ||
-      typeof window === 'undefined' ||
-      window.requestIdleCallback === undefined
-    ) {
-      return task()
-    }
-
-    return new Promise((resolve, reject) => {
-      let isStarted = false
-      const handlers: { abortIdle?: () => void } = {}
-
-      function startTask() {
-        if (isStarted) {
-          return
-        }
-        isStarted = true
-        if (handlers.abortIdle !== undefined) {
-          signal?.removeEventListener('abort', handlers.abortIdle)
-        }
-        task().then(resolve).catch(reject)
-      }
-
-      const idleHandle = window.requestIdleCallback(startTask, {
-        timeout: idleTimeout,
-      })
-
-      handlers.abortIdle = () => {
-        window.cancelIdleCallback?.(idleHandle)
-        // loadImage reports aborted URLs without starting their image requests.
-        startTask()
-      }
-
-      signal?.addEventListener('abort', handlers.abortIdle, { once: true })
-    })
-  }
-
-  async function loadParallel(): Promise<HTMLImageElement[]> {
-    const results: (HTMLImageElement | undefined)[] = []
-    let nextIndex = 0
-
-    async function loadNext() {
-      while (nextIndex < urls.length) {
-        // Claim the URL before awaiting so workers never load the same entry.
-        const index = nextIndex++
-        await loadWithIdle(async () => {
-          try {
-            results[index] = await loadImage(urls[index])
-          } catch {
-            // Error has been handled in loadImage via onError callback.
-          }
-        })
-      }
-    }
-
-    const workerCount = Math.min(safeMaxConcurrent, urls.length)
-    await Promise.all(Array.from({ length: workerCount }, () => loadNext()))
-    return results.filter(image => image !== undefined)
-  }
-
-  async function loadSequential(): Promise<HTMLImageElement[]> {
-    const results: HTMLImageElement[] = []
-
-    for (const url of urls) {
+      // Each worker holds one slot until the idle wait and request finish.
+      // oxlint-disable-next-line no-await-in-loop
       await loadWithIdle(async () => {
         try {
-          const image = await loadImage(url)
-          results.push(image)
+          results[index] = await loadImage(
+            urls[index],
+            settings,
+            updateProgress,
+          )
         } catch {
-          // Error has been handled in loadImage via onError callback
+          // loadImage reports failures through onError.
         }
-      })
+      }, settings)
     }
-    return results
   }
 
-  const resolvedImages =
-    strategy === 'parallel' ? await loadParallel() : await loadSequential()
+  const workerCount = Math.min(getConcurrency(settings), urls.length)
+
+  await Promise.all(Array.from({ length: workerCount }, loadNext))
+
+  const resolvedImages = results.filter(image => image !== undefined)
+
   onComplete?.(resolvedImages)
+
   return resolvedImages
 }
 
@@ -270,18 +279,24 @@ export async function preloadImagesSettled(
   images: Arrayable<string>,
   options: PreloadImagesOptions = {},
 ): Promise<PreloadImagesSettledResult> {
-  const urls = toArray(images)
   const failed: PreloadImageFailure[] = []
 
-  if (options.signal?.aborted) {
+  if (options.signal?.aborted === true) {
+    const urls = [...toArray(images)]
+
     for (const url of urls) {
       const error = createAbortError(url)
+
       failed.push({ error, url })
       options.onError?.(error, url)
     }
 
     options.onComplete?.([])
-    return { failed, loaded: [] }
+
+    return {
+      failed,
+      loaded: [],
+    }
   }
 
   const loaded = await preloadImages(images, {
@@ -292,5 +307,8 @@ export async function preloadImagesSettled(
     },
   })
 
-  return { failed, loaded }
+  return {
+    failed,
+    loaded,
+  }
 }
